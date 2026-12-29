@@ -69,7 +69,7 @@ namespace tme {
         virtual bool isTerrainImpassable ( mxterrain_t terrain, const mxitem* target ) const override;
         bool isDeepWater ( mxterrain_t terrain ) const;
         virtual mxgridref FindLookingTowards ( mxgridref loc, mxdir_t dir ) override;
-        virtual mxgridref SquareAhead ( mxgridref loc, mxdir_t dir ) const override;      // a ferry's far dock, or the next square
+        virtual mxgridref LocationInfront ( mxgridref loc, mxdir_t dir ) const override;
         virtual u32 TerrainMovementModifier ( mxrace_t race, mxterrain_t terrain ) const override;
         virtual void NightStart ( void ) override;
         virtual void NightStop ( void ) override;

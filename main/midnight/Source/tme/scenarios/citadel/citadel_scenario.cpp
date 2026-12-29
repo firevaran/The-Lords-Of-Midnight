@@ -193,7 +193,7 @@ bool citadel_x::isDeepWater ( mxterrain_t terrain ) const
     return general == TN_SEA || general == TN_BAY || general == TN_LAKE;
 }
 
-mxgridref citadel_x::SquareAhead ( mxgridref loc, mxdir_t dir ) const
+mxgridref citadel_x::LocationInfront ( mxgridref loc, mxdir_t dir ) const
 {
     auto next = loc + dir;
     if ( dir == DR_NONE || !mx->gamemap->IsLocOnMap(loc) || mx->gamemap->GetAt(loc).terrain != TN_DOCK )
@@ -211,8 +211,8 @@ mxgridref citadel_x::SquareAhead ( mxgridref loc, mxdir_t dir ) const
 
 mxgridref citadel_x::FindLookingTowards ( mxgridref loc, mxdir_t dir )
 {
-    auto ahead = SquareAhead(loc, dir);
-    return ahead == loc + dir ? mxscenario::FindLookingTowards(loc, dir) : ahead;
+    auto infront = LocationInfront(loc, dir);
+    return infront == loc + dir ? mxscenario::FindLookingTowards(loc, dir) : infront;
 }
 
 //
@@ -353,8 +353,8 @@ const std::vector<s32>& citadel_x::StepsFrom ( mxgridref from, const mxitem* wal
         mxgridref here ( (s32)(at % width), (s32)(at / width) );
         s32 into[] = { (s32)StepCost(race, onfoot, here, DR_NORTH), (s32)StepCost(race, onfoot, here, DR_NORTHEAST) };
         auto dock = mx->gamemap->GetAt(here).terrain == TN_DOCK;
-        for ( int dir = DR_NORTH; dir <= DR_NORTHWEST; dir++ ) {
-            auto there = dock ? SquareAhead(here, (mxdir_t)dir) : here + (mxdir_t)dir;    // a ferry sails both ways
+        for ( auto dir : ALL_DIRECTIONS ) {
+            auto there = dock ? LocationInfront(here, dir) : here + dir;    // a ferry sails both ways
             CONTINUE_IF( !mx->gamemap->IsLocOnMap(there) );
             auto next = (u32)(there.y * width + there.x);
             auto total = cost + into[IS_DIAGONAL(dir) ? 1 : 0] + here.SquaresBetween(there);
@@ -381,12 +381,12 @@ bool citadel_x::MarchStep ( const mxitem* walker, mxgridref here, mxgridref targ
         return false;
 
     s32 best = -1;
-    for ( int dir = DR_NORTH; dir <= DR_NORTHWEST; dir++ ) {
-        auto there = SquareAhead(here, (mxdir_t)dir);
+    for ( auto dir : ALL_DIRECTIONS ) {
+        auto there = LocationInfront(here, dir);
         CONTINUE_IF( !mx->gamemap->IsLocOnMap(there) );
         auto cost = costs[there.y * width + there.x];
         CONTINUE_IF( cost < 0 );
-        cost += (s32)StepCost(race, onfoot, there, (mxdir_t)dir) + here.SquaresBetween(there);
+        cost += (s32)StepCost(race, onfoot, there, dir) + here.SquaresBetween(there);
         if ( best < 0 || cost < best ) {
             best = cost;
             step = there;

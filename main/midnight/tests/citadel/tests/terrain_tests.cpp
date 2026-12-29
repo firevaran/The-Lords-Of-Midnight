@@ -12,264 +12,570 @@
 #include <fstream>
 #include <set>
 
+namespace {
+
+    const mxgridref DOCK_MAINLAND(211,84);
+    const mxgridref DOCK_ARUNGOR(215,88);
+    const mxgridref DOCK_NORTH_SHORE(37,59);
+    const mxgridref DOCK_IMMIEL(44,66);
+
+    const mxgridref OPEN_GROUND(100,100);
+    const mxgridref NEXT_TO_OPEN_GROUND(101,100);
+
+    citadel_x* Citadel()
+    {
+        return static_cast<citadel_x*>(tme::mx->scenario);
+    }
+
+    std::set<mxterrain_t> TerrainsOnTheMap()
+    {
+        std::set<mxterrain_t> terrains;
+        for ( auto [loc, sqr] : tme::mx->gamemap->Locations() )
+            terrains.insert((mxterrain_t)sqr.terrain);
+        return terrains;
+    }
+
+    std::vector<u32> MarchingCosts(mxrace_t race, const std::vector<mxterrain_t>& terrains)
+    {
+        std::vector<u32> costs;
+        for ( auto terrain : terrains )
+            costs.push_back(tme::mx->scenario->TerrainMovementModifier(race, terrain));
+        return costs;
+    }
+
+    mxcharacter* LordFacing(mxterrain_t ahead, mxterrain_t standingOn = TN_PLAINS3)
+    {
+        auto lord = TMEStep::PlaceLordAt(TMEStep::ch_rorthron, OPEN_GROUND, DR_EAST);
+        MapStep::ResetLocation(OPEN_GROUND, standingOn);
+        MapStep::ResetLocation(NEXT_TO_OPEN_GROUND, ahead);
+        return lord;
+    }
+
+    s32 TimeToEnter(mxterrain_t terrain)
+    {
+        auto lord = LordFacing(terrain);
+        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
+        return sv_time_dawn - (s32)lord->time;
+    }
+
+    mxcharacter* LordOnDock(LPCSTR name, mxgridref dock, mxdir_t looking)
+    {
+        REQUIRE( tme::mx->gamemap->GetAt(dock).terrain == TN_DOCK );
+        auto lord = GetCharacter(name);
+        lord->Location(dock);
+        lord->looking = looking;
+        lord->time = (mxtime_t)sv_time_dawn;
+        lord->energy = 100;
+        return lord;
+    }
+
+    mxregiment* ArmyOnDock(mxgridref dock, const mxstronghold* target)
+    {
+        auto regiment = tme::mx->objRegiments[0];
+        regiment->Total(1000);
+        regiment->Location(dock);
+        regiment->Orders(OD_GOTO);
+        regiment->TargetId(mxentity::SafeIdt(target));
+        regiment->Delay(0);
+        return regiment;
+    }
+
+    s32 CostOfTheWay(const mxitem* walker, mxgridref from, mxgridref to)
+    {
+        return Citadel()->StepsFrom(to, walker)[from.y * tme::mx->gamemap->Size().cx + from.x];
+    }
+
+    std::pair<s32,s32> TimeAndEnergyOfAStep(LPCSTR name, bool riding)
+    {
+        auto lord = GetCharacter(name);
+        lord->Location(mxgridref(60,100));
+        lord->looking = DR_EAST;
+        lord->time = (mxtime_t)sv_time_dawn;
+        lord->energy = 100;
+        if ( riding )
+            lord->Flags().Set(cf_riding);
+        else
+            lord->Flags().Reset(cf_riding);
+        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
+        return { sv_time_dawn - (s32)lord->time, 100 - (s32)lord->energy };
+    }
+}
+
 SCENARIO("Every terrain on the Citadel's map has a name and a help text")
 {
-    TMEStep::NewStory();
+    GIVEN("a new story")
+    {
+        TMEStep::NewStory();
 
-    std::set<mxterrain_t> used;
-    auto size = tme::mx->gamemap->Size();
-    for ( s32 y=0; y<size.cy; y++ )
-        for ( s32 x=0; x<size.cx; x++ )
-            used.insert( (mxterrain_t)tme::mx->gamemap->GetAt(mxgridref(x,y)).terrain );
+        WHEN("the terrains on its map are collected")
+        {
+            auto terrains = TerrainsOnTheMap();
 
-    REQUIRE( used.count(TN_FOOTHILLS_MOUNTAIN) == 1 );
-    REQUIRE( used.count(TN_HILLS_CRAGGY) == 1 );
-    REQUIRE( used.count(TN_FOOTHILLS_HILLS) == 1 );
-    REQUIRE( used.count(TN_DOCK) == 1 );
+            THEN("the new hills and the docks are among them")
+            {
+                REQUIRE( terrains.count(TN_FOOTHILLS_MOUNTAIN) == 1 );
+                REQUIRE( terrains.count(TN_HILLS_CRAGGY) == 1 );
+                REQUIRE( terrains.count(TN_FOOTHILLS_HILLS) == 1 );
+                REQUIRE( terrains.count(TN_DOCK) == 1 );
+            }
 
-    helpmanager help;
-    for ( auto terrain : used ) {
-        INFO( "terrain " << (int)terrain );
-        REQUIRE( !tme::mx->TerrainById(terrain)->Name().empty() );
-        REQUIRE_FALSE( help.isShown((helpid_t)(HELP_NONE+1+(int)terrain)) ); // true when there is no text
+            THEN("each one has a name")
+            {
+                for ( auto terrain : terrains ) {
+                    CAPTURE( terrain );
+                    REQUIRE( !tme::mx->TerrainById(terrain)->Name().empty() );
+                }
+            }
+
+            THEN("each one has a help text")
+            {
+                helpmanager help;
+                for ( auto terrain : terrains ) {
+                    CAPTURE( terrain );
+                    REQUIRE_FALSE( help.isShown((helpid_t)(HELP_NONE+1+(int)terrain)) ); // true when there is no text
+                }
+            }
+        }
     }
 }
 
 SCENARIO("The Citadel's hills cost a march what the downs of Midnight cost")
 {
-    TMEStep::NewStory();
-    auto cost = [](mxrace_t race, mxterrain_t terrain) { return tme::mx->scenario->TerrainMovementModifier(race, terrain); };
+    GIVEN("every kind of hill on the map")
+    {
+        TMEStep::NewStory();
+        const std::vector<mxterrain_t> hills = { TN_DOWNS3, TN_HILLS3, TN_FOOTHILLS, TN_FOOTHILLS_MOUNTAIN, TN_HILLS_CRAGGY, TN_FOOTHILLS_HILLS };
 
-    for ( auto terrain : { TN_DOWNS3, TN_HILLS3, TN_FOOTHILLS, TN_FOOTHILLS_MOUNTAIN, TN_HILLS_CRAGGY, TN_FOOTHILLS_HILLS } ) {
-        INFO( "terrain " << (int)terrain );
-        REQUIRE( cost(RA_FREE, terrain) == 1 );
-        REQUIRE( cost(RA_ENEMY, terrain) == 0 );
+        WHEN("the Free march over them")
+        {
+            auto costs = MarchingCosts(RA_FREE, hills);
+
+            THEN("each one costs a little")
+            {
+                REQUIRE( costs == std::vector<u32>(hills.size(), 1) );
+            }
+        }
+
+        WHEN("Boroth's armies march over them")
+        {
+            auto costs = MarchingCosts(RA_ENEMY, hills);
+
+            THEN("none of them costs anything")
+            {
+                REQUIRE( costs == std::vector<u32>(hills.size(), 0) );
+            }
+        }
     }
 
-    REQUIRE( cost(RA_FREE, TN_ICY_MOUNTAIN) == 4 );
-    REQUIRE( cost(RA_FREE, TN_PLAINS3) == 0 );
+    GIVEN("a mountain and a plain")
+    {
+        TMEStep::NewStory();
+
+        WHEN("the Free march over them")
+        {
+            auto costs = MarchingCosts(RA_FREE, { TN_ICY_MOUNTAIN, TN_PLAINS3 });
+
+            THEN("the mountain is still the hardest and the plain is still free")
+            {
+                REQUIRE( costs == std::vector<u32>{ 4, 0 } );
+            }
+        }
+    }
 }
 
 SCENARIO("Rivers and marshes slow a lord down but a dock does not")
 {
-    TMEStep::NewStory();
-    auto lord = GetCharacter("CH_RORTHRON");
+    GIVEN("the time a lord needs for a step on the plains")
+    {
+        TMEStep::NewStory();
+        auto plain = TimeToEnter(TN_PLAINS3);
 
-    // an open plain, turned into each terrain in turn
-    auto timeToEnter = [&](mxterrain_t terrain) {
-        TMEStep::PlaceLordAt("CH_RORTHRON", loc_t(100,100), DR_EAST);
-        MapStep::ResetLocation(loc_t(101,100), terrain);
-        auto before = (s32)lord->time;
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( lord->Location() == mxgridref(101,100) );
-        return before - (s32)lord->time;
-    };
+        WHEN("he wades into a river")
+        {
+            auto river = TimeToEnter(TN_RIVER);
 
-    auto plain = timeToEnter(TN_PLAINS3);
-    REQUIRE( timeToEnter(TN_RIVER) == plain + 4 );
-    REQUIRE( timeToEnter(TN_MARSH) == plain + 3 );
-    REQUIRE( timeToEnter(TN_DOCK) == plain );
+            THEN("it takes him four longer")
+            {
+                REQUIRE( river == plain + 4 );
+            }
+        }
+
+        WHEN("he walks into a marsh")
+        {
+            auto marsh = TimeToEnter(TN_MARSH);
+
+            THEN("it takes him three longer")
+            {
+                REQUIRE( marsh == plain + 3 );
+            }
+        }
+
+        WHEN("he steps onto a dock")
+        {
+            auto dock = TimeToEnter(TN_DOCK);
+
+            THEN("it takes him no longer")
+            {
+                REQUIRE( dock == plain );
+            }
+        }
+    }
 }
 
 SCENARIO("No lord walks into a lake, a bay or the sea")
 {
-    TMEStep::NewStory();
+    GIVEN("a lord on land with deep water ahead of him")
+    {
+        TMEStep::NewStory();
+        auto water = GENERATE( TN_LAKE, TN_LAKE3, TN_BAY, TN_SEA );
+        CAPTURE( water );
+        auto lord = LordFacing(water);
 
-    // an open plain with each terrain in turn ahead of him
-    auto walkInto = [](mxterrain_t terrain, mxterrain_t from = TN_PLAINS3) {
-        auto lord = TMEStep::PlaceLordAt("CH_RORTHRON", loc_t(100,100), DR_EAST);
-        MapStep::ResetLocation(loc_t(100,100), from);
-        MapStep::ResetLocation(loc_t(101,100), terrain);
-        auto moved = lord->Cmd_MoveForward() == MX_OK;
-        REQUIRE( lord->Location() == mxgridref(moved ? 101 : 100, 100) );
-        return moved;
-    };
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
 
-    for ( auto terrain : { TN_LAKE, TN_LAKE3, TN_BAY, TN_SEA } ) {
-        INFO( "terrain " << (int)terrain );
-        REQUIRE_FALSE( walkInto(terrain) );
+            THEN("he stays on land")
+            {
+                REQUIRE( result == MX_FAILED );
+                REQUIRE( lord->Location() == OPEN_GROUND );
+            }
+        }
     }
 
-    THEN("rivers, marshes, docks and the shore of a lake are open to him")
+    GIVEN("a lord with a river, a marsh, a dock or the shore of a lake ahead of him")
     {
-        for ( auto terrain : { TN_RIVER, TN_MARSH, TN_DOCK, TN_LAKELAND } )
-            REQUIRE( walkInto(terrain) );
+        TMEStep::NewStory();
+        auto terrain = GENERATE( TN_RIVER, TN_MARSH, TN_DOCK, TN_LAKELAND );
+        CAPTURE( terrain );
+        auto lord = LordFacing(terrain);
+
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("he gets there")
+            {
+                REQUIRE( result == MX_OK );
+                REQUIRE( lord->Location() == NEXT_TO_OPEN_GROUND );
+            }
+        }
     }
 
-    THEN("a lord an older story left on the water can walk ashore")
+    GIVEN("a lord an older story left on the water")
     {
-        REQUIRE( walkInto(TN_SEA, TN_SEA) );
-        REQUIRE( walkInto(TN_PLAINS3, TN_SEA) );
+        TMEStep::NewStory();
+        auto ahead = GENERATE( TN_SEA, TN_PLAINS3 );
+        CAPTURE( ahead );
+        auto lord = LordFacing(ahead, TN_SEA);
+
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("he can make his way ashore")
+            {
+                REQUIRE( result == MX_OK );
+                REQUIRE( lord->Location() == NEXT_TO_OPEN_GROUND );
+            }
+        }
     }
 }
 
 SCENARIO("A ferry carries a lord between two docks that face each other")
 {
-    TMEStep::NewStory();
-    auto lord = GetCharacter("CH_RORTHRON");
-    auto standAt = [&](mxgridref dock, mxdir_t looking) {
-        lord->Location(dock);
-        lord->looking = looking;
-        lord->time = (mxtime_t)sv_time_dawn;
-        lord->energy = 100;
-    };
-
-    mxgridref mainland(211,84), arungor(215,88), northshore(37,59), immiel(44,66);
-
-    THEN("he sails to Arungor and back, and it takes longer than a step")
+    GIVEN("a lord on a dock, looking across the water to another")
     {
-        standAt(mainland, DR_SOUTHEAST);
-        REQUIRE( tme::mx->scenario->FindLookingTowards(mainland, DR_SOUTHEAST) == arungor );
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( lord->Location() == arungor );
-        REQUIRE( (s32)lord->time == sv_time_dawn - 6 - 3 );
+        TMEStep::NewStory();
+        auto [dock, looking, farDock] = GENERATE( table<mxgridref, mxdir_t, mxgridref>({
+            { DOCK_MAINLAND,    DR_SOUTHEAST, DOCK_ARUNGOR },
+            { DOCK_ARUNGOR,     DR_NORTHWEST, DOCK_MAINLAND },
+            { DOCK_NORTH_SHORE, DR_SOUTHEAST, DOCK_IMMIEL },
+            { DOCK_IMMIEL,      DR_NORTHWEST, DOCK_NORTH_SHORE },
+        }));
+        CAPTURE( dock.x, dock.y );
+        auto lord = LordOnDock("CH_RORTHRON", dock, looking);
 
-        standAt(arungor, DR_NORTHWEST);
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( lord->Location() == mainland );
+        WHEN("he looks ahead")
+        {
+            auto lookingAt = tme::mx->scenario->FindLookingTowards(dock, looking);
+
+            THEN("he sees the far dock")
+            {
+                REQUIRE( lookingAt == farDock );
+            }
+        }
+
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("he lands on the far dock")
+            {
+                REQUIRE( result == MX_OK );
+                REQUIRE( lord->Location() == farDock );
+            }
+        }
     }
 
-    THEN("he sails to Immiel and back")
+    GIVEN("a lord on the mainland dock at dawn, with three squares of water to Arungor")
     {
-        standAt(northshore, DR_SOUTHEAST);
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( lord->Location() == immiel );
+        TMEStep::NewStory();
+        auto lord = LordOnDock("CH_RORTHRON", DOCK_MAINLAND, DR_SOUTHEAST);
 
-        standAt(immiel, DR_NORTHWEST);
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( lord->Location() == northshore );
+        WHEN("he sails")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("it takes a step and one more for each square of water")
+            {
+                REQUIRE( result == MX_OK );
+                REQUIRE( (s32)lord->time == sv_time_dawn - 6 - 3 );
+            }
+        }
     }
 
-    THEN("his followers sail with him")
+    GIVEN("a lord on the mainland dock with a follower")
     {
+        TMEStep::NewStory();
         TMEStep::LordHasFollowers("CH_RORTHRON", { "CH_LUXOR" });
-        standAt(mainland, DR_SOUTHEAST);
-        GetCharacter("CH_LUXOR")->Location(mainland);
-        GetCharacter("CH_LUXOR")->time = (mxtime_t)sv_time_dawn;
-        REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-        REQUIRE( GetCharacter("CH_LUXOR")->Location() == arungor );
+        auto lord = LordOnDock("CH_RORTHRON", DOCK_MAINLAND, DR_SOUTHEAST);
+        auto follower = LordOnDock("CH_LUXOR", DOCK_MAINLAND, DR_SOUTHEAST);
+
+        WHEN("he sails")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("his follower sails with him")
+            {
+                REQUIRE( result == MX_OK );
+                REQUIRE( follower->Location() == DOCK_ARUNGOR );
+            }
+        }
     }
 
-    THEN("no ferry sails where no dock faces him, or the far one is too far")
+    GIVEN("a lord on a dock with no other dock in reach ahead of him")
     {
-        standAt(mainland, DR_EAST);
-        REQUIRE( lord->Cmd_MoveForward() == MX_FAILED );
+        TMEStep::NewStory();
+        const mxgridref tooFar(78,217);
+        REQUIRE( tme::mx->gamemap->GetAt(tooFar).terrain == TN_DOCK );
+        auto [dock, looking] = GENERATE( table<mxgridref, mxdir_t>({
+            { DOCK_MAINLAND,      DR_EAST },
+            { mxgridref(78,179),  DR_SOUTH },
+        }));
+        CAPTURE( dock.x, dock.y );
+        auto lord = LordOnDock("CH_RORTHRON", dock, looking);
 
-        REQUIRE( tme::mx->gamemap->GetAt(mxgridref(78,217)).terrain == TN_DOCK );
-        standAt(mxgridref(78,179), DR_SOUTH);
-        REQUIRE( lord->Cmd_MoveForward() == MX_FAILED );
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("no ferry takes him")
+            {
+                REQUIRE( result == MX_FAILED );
+                REQUIRE( lord->Location() == dock );
+            }
+        }
     }
 
-    THEN("an army on the far dock has to be fought")
+    GIVEN("a lord on the mainland dock and an army on the far one")
     {
-        TMEStep::RegimentAtLocation(arungor);
-        standAt(mainland, DR_SOUTHEAST);
-        REQUIRE( lord->GetLocInfo()->flags.Is(lif_enterbattle) );
-        REQUIRE( lord->Cmd_MoveForward() == MX_FAILED );
+        TMEStep::NewStory();
+        TMEStep::RegimentAtLocation(DOCK_ARUNGOR);
+        auto lord = LordOnDock("CH_RORTHRON", DOCK_MAINLAND, DR_SOUTHEAST);
+
+        WHEN("he looks ahead")
+        {
+            auto info = lord->GetLocInfo();
+
+            THEN("he can go into battle")
+            {
+                REQUIRE( info->flags.Is(lif_enterbattle) );
+            }
+        }
+
+        WHEN("he moves forward")
+        {
+            auto result = lord->Cmd_MoveForward();
+
+            THEN("the army stops him")
+            {
+                REQUIRE( result == MX_FAILED );
+                REQUIRE( lord->Location() == DOCK_MAINLAND );
+            }
+        }
     }
 }
 
-SCENARIO("Computer lords and Boroth's armies take the ferry")
+SCENARIO("Boroth's armies take the ferry")
 {
-    TMEStep::NewStory();
-    auto citadel = static_cast<citadel_x*>(tme::mx->scenario);
-    auto ashnar = GetStronghold("SH_CITADEL_ASHNAR")->Location();
-    mxgridref mainland(211,84), arungor(215,88), step;
-
-    THEN("an army sails to Arungor on its way to Ashnar, and back again, in a night")
+    GIVEN("an army on the mainland dock, ordered to Ashnar on Arungor")
     {
-        auto regiment = tme::mx->objRegiments[0];
-        regiment->Total(1000);
-        regiment->Location(mainland);
-        REQUIRE( citadel->RegimentStep(regiment, ashnar, step) );
-        REQUIRE( step == arungor );
+        TMEStep::NewStory();
+        auto keep = GetStronghold("SH_CITADEL_ASHNAR");
+        auto ashnar = keep->Location();
+        auto regiment = ArmyOnDock(DOCK_MAINLAND, keep);
 
-        const auto& costs = citadel->StepsFrom(ashnar, regiment);
-        auto width = tme::mx->gamemap->Size().cx;
-        auto rinfo = tme::mx->RaceById(regiment->Race());
-        REQUIRE( costs[mainland.y * width + mainland.x] - costs[arungor.y * width + arungor.x]
-                 == (s32)rinfo->InitialMovementValue() + rinfo->DiagonalMovementModifier() + 3 );
+        WHEN("it looks for its next step")
+        {
+            mxgridref step;
+            auto found = Citadel()->RegimentStep(regiment, ashnar, step);
 
-        regiment->Orders(OD_GOTO);
-        regiment->TargetId(mxentity::SafeIdt(GetStronghold("SH_CITADEL_ASHNAR")));
-        regiment->Delay(0);
-        tme::mx->gamemap->SetLocationSpecial(ashnar, TRUE);     // the night marks every keep
-        RegimentTurnProcessor().Process(regiment);
-        REQUIRE( regiment->Location() != mainland );
-        REQUIRE( citadel->StepsFrom(ashnar, regiment)[regiment->Location().y * width + regiment->Location().x]
-                 <= costs[arungor.y * width + arungor.x] );
+            THEN("that is the dock on Arungor")
+            {
+                REQUIRE( found );
+                REQUIRE( step == DOCK_ARUNGOR );
+            }
+        }
 
-        regiment->Location(arungor);
-        REQUIRE( citadel->RegimentStep(regiment, GetStronghold("SH_CITADEL_MARANOR")->Location(), step) );
-        REQUIRE( step == mainland );
+        WHEN("the way is measured from both docks")
+        {
+            auto crossing = CostOfTheWay(regiment, DOCK_MAINLAND, ashnar) - CostOfTheWay(regiment, DOCK_ARUNGOR, ashnar);
+
+            THEN("the crossing costs a diagonal step and one more for each square of water")
+            {
+                auto rinfo = tme::mx->RaceById(regiment->Race());
+                REQUIRE( crossing == (s32)rinfo->InitialMovementValue() + (s32)rinfo->DiagonalMovementModifier() + 3 );
+            }
+        }
+
+        WHEN("it marches for a night")
+        {
+            tme::mx->gamemap->SetLocationSpecial(ashnar, TRUE);     // the night marks every keep
+            RegimentTurnProcessor().Process(regiment);
+
+            THEN("it has crossed to Arungor")
+            {
+                REQUIRE( regiment->Location() != DOCK_MAINLAND );
+                REQUIRE( CostOfTheWay(regiment, regiment->Location(), ashnar) <= CostOfTheWay(regiment, DOCK_ARUNGOR, ashnar) );
+            }
+        }
     }
 
-    THEN("a computer lord sails to Ashnar on his quest")
+    GIVEN("an army on the dock of Arungor, ordered to Maranor")
     {
-        auto lord = static_cast<citadel_character*>(GetCharacter("CH_ANDERLANE"));
-        REQUIRE( lord != nullptr );
-        lord->Location(mainland);
-        lord->time = (mxtime_t)sv_time_dawn;
+        TMEStep::NewStory();
+        auto keep = GetStronghold("SH_CITADEL_MARANOR");
+        auto regiment = ArmyOnDock(DOCK_ARUNGOR, keep);
+
+        WHEN("it looks for its next step")
+        {
+            mxgridref step;
+            auto found = Citadel()->RegimentStep(regiment, keep->Location(), step);
+
+            THEN("that is the dock on the mainland")
+            {
+                REQUIRE( found );
+                REQUIRE( step == DOCK_MAINLAND );
+            }
+        }
+    }
+}
+
+SCENARIO("A computer lord takes the ferry on his quest")
+{
+    GIVEN("a computer lord on the mainland dock with a quest to Ashnar on Arungor")
+    {
+        TMEStep::NewStory();
+        auto keep = GetStronghold("SH_CITADEL_ASHNAR");
+        auto ashnar = keep->Location();
+        auto lord = static_cast<citadel_character*>(LordOnDock("CH_ANDERLANE", DOCK_MAINLAND, DR_SOUTHEAST));
         lord->energy = 127;
-        REQUIRE( citadel->Reachable(lord, mainland, ashnar) );
-        lord->AssignQuest(QS_GOTO, mxentity::SafeIdt(GetStronghold("SH_CITADEL_ASHNAR")));
-        citadel_quest_processor().Process(lord);
-        const auto& costs = citadel->StepsFrom(ashnar, lord);
-        auto width = tme::mx->gamemap->Size().cx;
-        REQUIRE( costs[lord->Location().y * width + lord->Location().x] <= costs[arungor.y * width + arungor.x] );
+        lord->AssignQuest(QS_GOTO, mxentity::SafeIdt(keep));
+
+        WHEN("he looks for a way")
+        {
+            auto reachable = Citadel()->Reachable(lord, DOCK_MAINLAND, ashnar);
+
+            THEN("there is one")
+            {
+                REQUIRE( reachable );
+            }
+        }
+
+        WHEN("he follows his quest")
+        {
+            citadel_quest_processor().Process(lord);
+
+            THEN("he has crossed to Arungor")
+            {
+                REQUIRE( lord->Location() != DOCK_MAINLAND );
+                REQUIRE( CostOfTheWay(lord, lord->Location(), ashnar) <= CostOfTheWay(lord, DOCK_ARUNGOR, ashnar) );
+            }
+        }
     }
 }
 
 SCENARIO("Luxor pays for his steps like any other lord")
 {
-    TMEStep::NewStory();
-
-    THEN("the same step costs him the same time and energy as Rorthron, riding or on foot")
+    GIVEN("Luxor and Rorthron, both riding or both on foot")
     {
-        for ( bool riding : { true, false } ) {
-            CAPTURE( riding );
-            std::vector<std::pair<s32,s32>> spent;
-            for ( auto name : { "CH_LUXOR", "CH_RORTHRON" } ) {
-                auto lord = GetCharacter(name);
-                lord->Location(mxgridref(60,100));
-                lord->looking = DR_EAST;
-                lord->time = (mxtime_t)sv_time_dawn;
-                lord->energy = 100;
-                if ( riding ) lord->Flags().Set(cf_riding); else lord->Flags().Reset(cf_riding);
-                REQUIRE( lord->Cmd_MoveForward() == MX_OK );
-                spent.push_back({ sv_time_dawn - (s32)lord->time, 100 - (s32)lord->energy });
+        TMEStep::NewStory();
+        auto riding = GENERATE( true, false );
+        CAPTURE( riding );
+
+        WHEN("each takes the same step")
+        {
+            auto luxor = TimeAndEnergyOfAStep("CH_LUXOR", riding);
+            auto rorthron = TimeAndEnergyOfAStep("CH_RORTHRON", riding);
+
+            THEN("it costs them the same time and energy")
+            {
+                REQUIRE( luxor.first > 0 );
+                REQUIRE( luxor == rorthron );
             }
-            REQUIRE( spent[0].first > 0 );
-            REQUIRE( spent[0] == spent[1] );
         }
     }
 
-    THEN("no lord in the story belongs to a race that walks for free")
+    GIVEN("every lord in the story")
     {
-        for ( auto c : tme::mx->objCharacters ) {
-            CAPTURE( c->Symbol() );
-            REQUIRE( tme::mx->RaceById(static_cast<mxcharacter*>(c)->Race())->MovementMax() > 0 );
+        TMEStep::NewStory();
+
+        WHEN("the races that walk for free are looked for among them")
+        {
+            std::vector<std::string> walkForFree;
+            for ( auto c : tme::mx->objCharacters ) {
+                if ( tme::mx->RaceById(static_cast<mxcharacter*>(c)->Race())->MovementMax() <= 0 )
+                    walkForFree.push_back(c->Symbol());
+            }
+
+            THEN("there are none")
+            {
+                REQUIRE( walkForFree == std::vector<std::string>{} );
+            }
         }
     }
 }
 
 SCENARIO("Help already seen in an older story stays seen")
 {
-    auto folder = std::filesystem::path( moonring::mikesingleton()->stories->getFolder(99) );
-    std::filesystem::create_directories(folder);
+    GIVEN("a help file of version 2, which had no ids for the last five terrains")
+    {
+        auto folder = std::filesystem::path( moonring::mikesingleton()->stories->getFolder(99) );
+        std::filesystem::create_directories(folder);
+        const s32 saved[] = { 2, 2, HELP_TN_LAKE3, HELP_THINKING-5 };
+        std::ofstream(folder / "help", std::ios::binary).write((const char*)saved, sizeof(saved));
 
-    // version 2 had no ids for the last five terrains
-    const s32 saved[] = { 2, 2, HELP_TN_LAKE3, HELP_THINKING-5 };
-    std::ofstream(folder / "help", std::ios::binary).write((const char*)saved, sizeof(saved));
+        WHEN("it is loaded")
+        {
+            helpmanager help;
+            help.InjectMoonRing(moonring::mikesingleton());
+            auto loaded = help.Load(99);
+            std::filesystem::remove_all(folder);
 
-    helpmanager help;
-    help.InjectMoonRing(moonring::mikesingleton());
-    auto loaded = help.Load(99);
-    std::filesystem::remove_all(folder);
+            THEN("the help he saw is still marked as seen")
+            {
+                REQUIRE( loaded );
+                REQUIRE( help.isShown(HELP_TN_LAKE3) );
+                REQUIRE( help.isShown(HELP_THINKING) );
+            }
 
-    REQUIRE( loaded );
-    REQUIRE( help.isShown(HELP_TN_LAKE3) );
-    REQUIRE( help.isShown(HELP_THINKING) );
-    REQUIRE_FALSE( help.isShown(HELP_TN_DOCK) );
-    REQUIRE_FALSE( help.isShown(HELP_OVERVIEW_MAP) );
+            THEN("the help he did not see is not")
+            {
+                REQUIRE( loaded );
+                REQUIRE_FALSE( help.isShown(HELP_TN_DOCK) );
+                REQUIRE_FALSE( help.isShown(HELP_OVERVIEW_MAP) );
+            }
+        }
+    }
 }

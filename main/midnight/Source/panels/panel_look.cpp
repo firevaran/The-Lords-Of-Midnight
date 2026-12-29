@@ -421,7 +421,6 @@ void panel_look::OnMovementComplete( /*uiview* sender,*/ LANDSCAPE_MOVEMENT type
 #endif
     
 #if defined(_CITADEL_)
-    static_assert( HELP_TN_DOCK == HELP_NONE+1+(int)TN_DOCK, "a terrain has no help id" );
     if (loc.terrain > TN_DOCK)
         return;
 #else
@@ -438,7 +437,11 @@ void panel_look::OnMovementComplete( /*uiview* sender,*/ LANDSCAPE_MOVEMENT type
 bool panel_look::isPlains( mxterrain_t terrain ) const
 {
     switch ( terrain ) {
-        case TN_PLAINS: case TN_PLAINS2: case TN_PLAINS3: case TN_PLAIN: case TN_LAND:
+        case TN_PLAINS:
+        case TN_PLAINS2:
+        case TN_PLAINS3:
+        case TN_PLAIN:
+        case TN_LAND:
             return true;
         default:
             return false;

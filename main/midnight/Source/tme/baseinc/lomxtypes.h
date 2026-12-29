@@ -145,6 +145,17 @@ using namespace chilli::types;
             DR_NONE=255,
         };
 
+        constexpr mxdir_t ALL_DIRECTIONS[] = {
+            DR_NORTH,
+            DR_NORTHEAST,
+            DR_EAST,
+            DR_SOUTHEAST,
+            DR_SOUTH,
+            DR_SOUTHWEST,
+            DR_WEST,
+            DR_NORTHWEST,
+        };
+
 #define IS_DIAGONAL(x) ((x)&1)
 
         enum mxthing_t {

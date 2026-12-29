@@ -35,7 +35,7 @@ namespace tme {
         // is anything more interesting to do than our current orders
         // ie: someone else is in the next location
         if ( !regiment->IsFlags(rf_direct) ) {
-            for (mxdir_t dir=DR_NORTH; dir<=DR_NORTHWEST; dir=(mxdir_t)((int)dir+1))    {
+            for ( auto dir : ALL_DIRECTIONS ) {
                 targetlocation = regiment->Location()+dir;
                 if ( mx->gamemap->IsLocationSpecial(targetlocation)) {
                     return true;
